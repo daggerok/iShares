@@ -574,6 +574,10 @@ describe("pipeline", () => {
       expect(DIVIDEND_KEYS.map((key) => (bbb as Record<string, unknown>)[key])).toEqual([0.25, null, null, null, null, null, 1, null]);
       // the benchmarks answer the same 300 bars as the fund: beta and correlation 1, relStrength3m 0, the horizons (a year and more) null
       expect([bbb.beta1ySpy, bbb.corr1yQqq, bbb.relStrength3mSpy, bbb.vsSpy1y, bbb.perf1y, bbb.benchmarkAsOf]).toEqual([1, 1, 0, null, null, "2025-10-28"]);
+      // ranges.json (price-ranges block, tap mode) from the same chart, no extra request: the 300 mocked daily closes cover 1W to 6M, 1Y and longer are null
+      const ranges = JSON.parse(before["/ranges.json"]);
+      expect([ranges.windows, ranges.counts, Object.keys(ranges.ranges)]).toEqual([["1W", "1M", "1Q", "6M", "1Y", "2Y", "3Y", "5Y", "10Y"], { symbols: 3 }, ["AAA", "BBB", "CCC"]]);
+      expect(ranges.ranges.BBB).toEqual({ asOf: "2025-10-28", close: 69.9, since: "2025-01-02", low: [69.2, 66.9, 60.7, 51.6, null, null, null, null, null], high: [69.9, 69.9, 69.9, 69.9, null, null, null, null, null] });
       await run(world, { TICKERS: "BBB" });
       expect(index().funds.map((f) => f.ticker)).toEqual(["AAA", "BBB", "CCC"]);
       expect(files()).toEqual(before);
@@ -586,7 +590,8 @@ describe("pipeline", () => {
       await run(world);
       const before = files();
       // The feed is near the 1 GB Pages limit: one line per file, rows as arrays in header order
-      for (const text of Object.values(before)) expect(text.indexOf("\n")).toBe(text.length - 1);
+      // (ranges.json is the one deliberate exception: one fund per line, the price-ranges block file text)
+      for (const [name, text] of Object.entries(before)) if (name !== "/ranges.json") expect(text.indexOf("\n")).toBe(text.length - 1);
       expect(JSON.parse(before["/funds/AAA/holdings/001.json"])).toMatchObject({
         headers: ["Ticker", "Name", "Asset Class", "Market Value", "Weight (%)", "As Of Date"],
         rows: [["AAA", "AAA Corp", "Equity", "100", "100", "Sep 25, 2026"]],
