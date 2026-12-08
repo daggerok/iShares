@@ -578,6 +578,10 @@ describe("pipeline", () => {
       const ranges = JSON.parse(before["/ranges.json"]);
       expect([ranges.windows, ranges.counts, Object.keys(ranges.ranges)]).toEqual([["1W", "1M", "1Q", "6M", "1Y", "2Y", "3Y", "5Y", "10Y"], { symbols: 3 }, ["AAA", "BBB", "CCC"]]);
       expect(ranges.ranges.BBB).toEqual({ asOf: "2025-10-28", close: 69.9, since: "2025-01-02", low: [69.2, 66.9, 60.7, 51.6, null, null, null, null, null], high: [69.9, 69.9, 69.9, 69.9, null, null, null, null, null] });
+      // candles.json (candles block, tap mode) from the same chart: the 300 mocked daily closes rise 0.1 a calendar day from 40 on 2025-01-02 to 69.9 on 2025-10-28 (a Tuesday)
+      const candles = JSON.parse(before["/candles.json"]);
+      expect([candles.timeframes, candles.counts, Object.keys(candles.candles)]).toEqual([["D", "W", "M", "Q", "Y"], { symbols: 3 }, ["AAA", "BBB", "CCC"]]);
+      expect(candles.candles.BBB).toEqual({ asOf: "2025-10-28", close: 69.9, since: "2025-01-02", D: [["2025-10-26", 69.7, 69.7, 69.7], ["2025-10-27", 69.8, 69.8, 69.8], ["2025-10-28", 69.9, 69.9, 69.9]], W: [["2025-10-13", 68.4, 69, 69], ["2025-10-20", 69.1, 69.7, 69.7], ["2025-10-27", 69.8, 69.9, 69.9]], M: [["2025-08-01", 61.1, 64.1, 64.1], ["2025-09-01", 64.2, 67.1, 67.1], ["2025-10-01", 67.2, 69.9, 69.9]], Q: [["2025-04-01", 48.9, 57.9, 57.9], ["2025-07-01", 58, 67.1, 67.1], ["2025-10-01", 67.2, 69.9, 69.9]], Y: [null, null, ["2025-01-01", 40, 69.9, 69.9]], ath: [[64.1, "2025-08-31"], [67.1, "2025-09-30"]] });
       await run(world, { TICKERS: "BBB" });
       expect(index().funds.map((f) => f.ticker)).toEqual(["AAA", "BBB", "CCC"]);
       expect(files()).toEqual(before);
@@ -590,8 +594,8 @@ describe("pipeline", () => {
       await run(world);
       const before = files();
       // The feed is near the 1 GB Pages limit: one line per file, rows as arrays in header order
-      // (ranges.json is the one deliberate exception: one fund per line, the price-ranges block file text)
-      for (const [name, text] of Object.entries(before)) if (name !== "/ranges.json") expect(text.indexOf("\n")).toBe(text.length - 1);
+      // (ranges.json and candles.json are the deliberate exceptions: one fund per line, the block file texts)
+      for (const [name, text] of Object.entries(before)) if (name !== "/ranges.json" && name !== "/candles.json") expect(text.indexOf("\n")).toBe(text.length - 1);
       expect(JSON.parse(before["/funds/AAA/holdings/001.json"])).toMatchObject({
         headers: ["Ticker", "Name", "Asset Class", "Market Value", "Weight (%)", "As Of Date"],
         rows: [["AAA", "AAA Corp", "Equity", "100", "100", "Sep 25, 2026"]],
