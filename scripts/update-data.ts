@@ -260,13 +260,16 @@ type Sheet = {
   rows: Array<Record<string, string>>;
 };
 
-type ReturnMetrics = {
+type ReturnFigures = {
   asOfDate: string;
   performance: MetricMap;
   totalReturn: MetricMap;
   siAnn: number | null;
   siCum: number | null;
 };
+
+/** The figures at the latest month end of the series, plus the same figures at its latest quarter end. */
+type ReturnMetrics = ReturnFigures & { quarterEnd?: ReturnFigures };
 
 type PageManifest = {
   totalRows: number;
@@ -947,9 +950,9 @@ export function deriveDistributionFrequency(distributions?: Sheet): string {
   return cadence?.[2] || "99 - Irregular";
 }
 
-/** Derive quarter-end official-style NAV CAGR and cumulative total return metrics. */
+/** Derive month-end official-style NAV CAGR and cumulative total return metrics, and the same at the latest quarter end (`quarterEnd`). */
 export function deriveReturnMetrics(performance?: Sheet): ReturnMetrics {
-  const missing = {
+  const missing: ReturnMetrics = {
     asOfDate: "",
     performance: emptyMetrics(),
     totalReturn: emptyMetrics(),
@@ -982,8 +985,17 @@ export function deriveReturnMetrics(performance?: Sheet): ReturnMetrics {
   const points = [...monthly.entries()]
     .sort(([left], [right]) => left - right)
     .map(([index, point]) => ({ index, ...point }));
-  const asOf = [...points].reverse().find((point) => [2, 5, 8, 11].includes(point.month));
-  if (!asOf) return missing;
+  const latest = points[points.length - 1];
+  if (!latest) return missing;
+  const quarter = [...points].reverse().find((point) => [2, 5, 8, 11].includes(point.month));
+  return { ...returnsAt(points, latest), ...(quarter ? { quarterEnd: returnsAt(points, quarter) } : {}) };
+}
+
+/** The returns compounded from the monthly points up to `asOf`. */
+function returnsAt(
+  points: Array<{ index: number; month: number; year: number; value: number; sourceDate: string }>,
+  asOf: { index: number; month: number; year: number; sourceDate: string },
+): ReturnFigures {
   const available = points.filter((point) => point.index <= asOf.index);
 
   const compound = (selected: typeof available) => {
@@ -1056,11 +1068,12 @@ export function deriveReturnMetrics(performance?: Sheet): ReturnMetrics {
  */
 export function withoutYoungMetrics(returns: ReturnMetrics, inception: unknown): ReturnMetrics {
   const horizons = { "1Y": 1, "3Y": 3, "5Y": 5, "10Y": 10 };
-  return {
-    ...withoutYoungReturns(returns, inception, returns.asOfDate, { siAnn: 1 }),
-    performance: withoutYoungReturns(returns.performance, inception, returns.asOfDate, horizons),
-    totalReturn: withoutYoungReturns(returns.totalReturn, inception, returns.asOfDate, horizons),
-  };
+  const period = (value: ReturnFigures): ReturnFigures => ({
+    ...withoutYoungReturns(value, inception, value.asOfDate, { siAnn: 1 }),
+    performance: withoutYoungReturns(value.performance, inception, value.asOfDate, horizons),
+    totalReturn: withoutYoungReturns(value.totalReturn, inception, value.asOfDate, horizons),
+  });
+  return { ...period(returns), ...(returns.quarterEnd ? { quarterEnd: period(returns.quarterEnd) } : {}) };
 }
 
 /**
@@ -1091,7 +1104,7 @@ export function withUsListingTickers(sheet: Sheet): Sheet {
 export const SITE = "https://www.ishares.com";
 export const CATALOG_URL = `${SITE}/us/products/etf-investments`;
 export const RETURNS_BASIS =
-  "official iShares NAV total returns (compounded from the published monthly NAV return series, latest quarter-end)";
+  "official iShares NAV total returns (compounded from the published monthly NAV return series, latest month-end; the quarter-end block is the latest quarter end of the same series)";
 const HOLDINGS_SOURCE = "iShares full holdings workbook (product-data fund download)";
 /** Funds whose holdings legitimately fail a holdingsGuard check (geared, futures, look-through, top-N lists): ticker, or '*' for every fund -> relaxed checks. */
 export const HOLDINGS_GUARD_RELAX: Record<string, string[]> = {};
@@ -1229,17 +1242,17 @@ function expenseFields(fund: Fund) {
 }
 
 function returnsBlock(returns: ReturnMetrics) {
-  const period = {
-    asOfDate: displayDate(returns.asOfDate),
-    ytd: returns.performance.YTD,
-    yr1: returns.performance["1Y"],
-    yr3: returns.performance["3Y"],
-    yr5: returns.performance["5Y"],
-    yr10: returns.performance["10Y"],
-    sinceInception: returns.siAnn,
-  };
-  // The series is compounded to a quarter end, which is also a month end.
-  return { derivedFrom: RETURNS_BASIS, monthEnd: { ...period }, quarterEnd: { ...period } };
+  const period = (value: ReturnFigures) => ({
+    asOfDate: displayDate(value.asOfDate),
+    ytd: value.performance.YTD,
+    yr1: value.performance["1Y"],
+    yr3: value.performance["3Y"],
+    yr5: value.performance["5Y"],
+    yr10: value.performance["10Y"],
+    sinceInception: value.siAnn,
+  });
+  // monthEnd is the latest month of the series, quarterEnd its latest quarter end (empty when the series has none)
+  return { derivedFrom: RETURNS_BASIS, monthEnd: period(returns), quarterEnd: period(returns.quarterEnd ?? emptyReturns()) };
 }
 
 export type DividendYieldBasis =

@@ -337,6 +337,20 @@ describe("metrics", () => {
     expect(returns.performance["10Y"]).toBeCloseTo(pct(12), 6);
     expect(returns.siCum).toBeCloseTo(pct(120), 6);
     expect(returns.siAnn).toBeCloseTo(pct(12), 6);
+    expect(returns.quarterEnd?.asOfDate).toBe("Dec 28, 2024");
+  });
+
+  test("a sheet ending in a non-quarter month: month end is the last point, quarter end the last quarter month", () => {
+    const sheet = { headers: tenYears.headers, rows: [...tenYears.rows.slice(0, -1).map((r) => ({ ...r })), { Date: "Nov 30, 2024", Return: "1" }].filter((r) => r.Date !== "Dec 28, 2024") };
+    const ended = deriveReturnMetrics(sheet);
+    expect(ended.asOfDate).toBe("Nov 30, 2024");
+    expect(ended.quarterEnd?.asOfDate).toBe("Sep 28, 2024");
+    expect(ended.performance.YTD).toBeCloseTo(pct(11), 6);
+    expect(ended.quarterEnd?.performance.YTD).toBeCloseTo(pct(9), 6);
+    expect(buildMetrics(ended, null, null).performanceAsOf).toBe("2024-11-30");
+    const { meta } = buildStandardFund({ ...facts, returns: ended });
+    expect([meta.returns.monthEnd.asOfDate, meta.returns.quarterEnd.asOfDate]).toEqual(["Nov 30 2024", "Sep 28 2024"]);
+    expect(meta.returns.derivedFrom).toBe(RETURNS_BASIS);
   });
 
   test("since-inception annualized needs 12 contiguous months, a gap publishes neither number", () => {
@@ -346,7 +360,7 @@ describe("metrics", () => {
         .map((i) => ({ Date: `${MONTHS[i % 12]} 28, ${2023 + Math.floor(i / 12)}`, Return: "1" })),
     });
     expect(deriveReturnMetrics(series(7)).siAnn).toBeNull();
-    expect(deriveReturnMetrics(series(7)).siCum).toBeCloseTo(pct(6), 6);
+    expect(deriveReturnMetrics(series(7)).siCum).toBeCloseTo(pct(7), 6);
     expect(deriveReturnMetrics(series(3)).siAnn).toBeNull();
     expect(deriveReturnMetrics(series(12)).siAnn).toBeCloseTo(pct(12), 6);
     expect(deriveReturnMetrics(series(30)).siAnn).toBeCloseTo(pct(12), 6);
