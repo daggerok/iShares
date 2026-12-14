@@ -828,11 +828,11 @@ describe("pipeline 3", () => {
       } finally {
         Date.now = realNow;
       }
-      const deadline = lines.findIndex((line) => line.startsWith("[ deadline ]"));
-      expect(lines.filter((line) => line.startsWith("[ deadline ]"))).toHaveLength(1);
+      const deadline = lines.findIndex((line) => line.startsWith("[ deadline  ]"));
+      expect(lines.filter((line) => line.startsWith("[ deadline  ]"))).toHaveLength(1);
       expect(lines.findLastIndex((line) => /^\[\s*\d+\/\d+\s*\]/.test(line))).toBeLessThan(deadline);
-      expect(lines[deadline + 1]).toStartWith("[ done     ] ");
-      expect(lines[deadline + 2]).toStartWith("[ done     ] counts:");
+      expect(lines[deadline + 1]).toStartWith("[ done      ] ");
+      expect(lines[deadline + 2]).toStartWith("[ done      ] counts:");
     });
   });
 
