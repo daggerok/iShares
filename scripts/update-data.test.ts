@@ -48,6 +48,7 @@ import {
   holdingsWeightCount,
   withUsListingTickers,
   withoutYoungMetrics,
+  cliFlags, CLI_FLAGS_HELP,
 } from "./update-data";
 
 // --- shared setup: pinned zone, no ambient fetch/exitCode/env leaks between tests ---
@@ -178,6 +179,7 @@ describe("controls", () => {
     expect(parseAumRange("micro:small")).toEqual({ min: 10_000_000, max: 2_000_000_000, maxExclusive: true, source: "micro:small" });
     expect(parseAumRange(":")).toBeUndefined();
   });
+  test("cli flags set their env vars", () => { expect(cliFlags(["-l", "3", "-p", "2"]).env).toEqual({ MAX_FETCHES: "3", CONCURRENCY: "2" }); expect(CLI_FLAGS_HELP).toContain("--limit"); expect(CLI_FLAGS_HELP).toContain("for tests"); });
 });
 
 describe("controls 2", () => {
