@@ -16,6 +16,9 @@ import {
   catalogFilterReasons,
   catalogFundFromRow,
   closedFund,
+  computedTrailingYield,
+  trailingYieldOf,
+  withoutSplitDuplicates,
   withYieldBasis,
   createRequestGate,
   cusipFromIsin,
@@ -412,6 +415,40 @@ describe("metrics", () => {
     expect(meta.inception.fundInceptionDate).toBe("2000-05-15");
     expect(meta.distributions.paymentsPerYear).toBe(4);
     expect(meta.yields.secYieldKind).toContain("Aug 31, 2026");
+  });
+
+  // review B-17 and B-27: a zero of a paying fund and a payment counted twice after a split
+  const pay = (...rows: Array<[string, string]>) => ({ headers: ["Ex-Date", "Total Distribution"], rows: rows.map(([date, amount]) => ({ "Ex-Date": date, "Total Distribution": amount })) });
+  const navs = (...rows: Array<[string, string, string, string]>) => ({ headers: ["As Of", "NAV per Share", "Ex-Dividends", "Non-FV NAV"], rows: rows.map(([date, nav, paid, raw]) => ({ "As Of": date, "NAV per Share": nav, "Ex-Dividends": paid, "Non-FV NAV": raw })) });
+
+  test("a 0.00% product yield of a fund that paid in the last 12 months is computed, a true zero stays 0", () => {
+    const zero = { ...facts, fund: { ...fund, trailingYield: "0.00" }, navValue: 48, navAsOf: "Dec 24, 2026" };
+    const secu = buildStandardFund({ ...zero, distributionSheet: pay(["Dec 18, 2026", "0.24"], ["Jan 20, 2026", "0.24"], ["Dec 24, 2025", "9"]) });
+    expect(secu.row.metrics).toMatchObject({ dividendYield: 1, dividendYieldText: "1.00%", dividendYieldBasis: "computed-trailing-12m" });
+    expect(secu.meta.yields.dividendYieldKind).toBe("computed by the updater: distributions of the last 12 months / NAV, as of Dec 24 2026");
+    expect(withYieldBasis(secu.row).metrics).toEqual(secu.row.metrics);
+    // the published row as the catalog fallback is computed again, never relabeled as official
+    expect(buildStandardFund({ ...zero, fund: catalogFundFromRow(secu.row) as typeof fund, distributionSheet: pay(["Dec 18, 2026", "0.96"]) }).row.metrics).toMatchObject({ dividendYield: 2, dividendYieldBasis: "computed-trailing-12m" });
+    for (const sheet of [pay(["Dec 15, 2026", "0"]), pay(["Dec 15, 2024", "1"]), undefined]) {
+      expect(buildStandardFund({ ...zero, distributionSheet: sheet as never }).row.metrics).toMatchObject({ dividendYield: 0, dividendYieldBasis: "official-trailing-12m" });
+    }
+    expect(computedTrailingYield(pay(["Dec 18, 2026", "1"]), null, "Dec 24, 2026")).toBeNull();
+  });
+
+  test("of a payment listed before and after a split the one on the new share scale stays, and the yield is computed", () => {
+    const history = navs(["Dec 16, 2025", "37.654182", "1.805775", "112.899971"], ["Jun 22, 2011", "20.39", "0.267263", "--"], ["Dec 21, 2010", "20.09", "0.139888", "--"]);
+    const efg = pay(["Dec 15, 2026", "0.190524"], ["Jun 15, 2026", "0.327081"], ["Dec 16, 2025", "0.601925"], ["Dec 16, 2025", "1.805775"], ["Jun 22, 2011", "0.801788"], ["Jun 22, 2011", "0.267263"], ["Dec 21, 2010", "0.419664"], ["Dec 21, 2010", "0.139888"]);
+    const clean = withoutSplitDuplicates(efg, history);
+    expect(clean.pairs).toEqual(["2025-12-16", "2011-06-22", "2010-12-21"]);
+    expect(clean.sheet.rows.map((row) => row["Total Distribution"])).toEqual(["0.190524", "0.327081", "0.601925", "0.267263", "0.139888"]);
+    const { row, meta } = buildStandardFund({ ...facts, fund: { ...fund, trailingYield: "7.06", yieldAsOf: "Nov 30, 2026" }, navValue: 38.279862, navAsOf: "Dec 24, 2026", distributionSheet: efg as never, historySheet: history });
+    expect(row.metrics).toMatchObject({ dividendYield: 1.35, dividendYieldBasis: "computed-trailing-12m" });
+    expect(meta.distributions.rows).toHaveLength(5);
+    // the pair left the 12 months of the product table: its figure stands again
+    expect(trailingYieldOf(1.4, "Dec 31, 2026", clean.pairs, 1.35)).toEqual({ value: 1.4, computed: false });
+    // a reverse split keeps the larger one; two payments of one date without a split both stay
+    expect(withoutSplitDuplicates(pay(["Dec 16, 2025", "0.1"], ["Dec 16, 2025", "0.4"]), navs(["Dec 16, 2025", "80", "0.4", "20"])).sheet.rows[0]["Total Distribution"]).toBe("0.4");
+    expect(withoutSplitDuplicates(pay(["Dec 16, 2025", "0.1"], ["Dec 16, 2025", "0.2"]), navs(["Dec 16, 2025", "80", "0.3", "80.1"]))).toMatchObject({ pairs: [] });
   });
 
   test("a fund without a download is a catalog row with null metrics and dataFile null, and survives a round trip", () => {

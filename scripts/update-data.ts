@@ -1362,6 +1362,7 @@ export type FundFacts = {
   secYield: SecYield | null;
   frequencyCode: string;
   distributionSheet?: Sheet;
+  historySheet?: Sheet;
   holdings: PageManifest;
   history: PageManifest;
   download: string;
@@ -1398,29 +1399,114 @@ export type DividendYieldBasis =
   | "indicated";
 
 /**
- * Which definition stands behind dividendYield. iShares has one yield source: the 12-month trailing
- * yield published in the product table, so a present yield is always official-trailing-12m and a
- * missing yield has no basis.
+ * Which definition stands behind dividendYield: the 12-month trailing yield published in the product table, or the
+ * updater's own sum of a year (`computed`, see trailingYieldOf). A missing yield has no basis.
  */
-export function yieldBasisFor(dividendYield: number | null | undefined): DividendYieldBasis | null {
-  return typeof dividendYield === "number" && Number.isFinite(dividendYield) ? "official-trailing-12m" : null;
+export function yieldBasisFor(dividendYield: number | null | undefined, computed = false): DividendYieldBasis | null {
+  if (typeof dividendYield !== "number" || !Number.isFinite(dividendYield)) return null;
+  return computed ? "computed-trailing-12m" : "official-trailing-12m";
+}
+
+const sheetColumn = (sheet: Sheet | undefined, name: string): string | undefined =>
+  sheet?.headers.find((header) => header.trim().toLowerCase() === name);
+
+/**
+ * After a split the source can list one payment twice: as paid and on the new share scale (EFG, 2025-12-16: 1.805775 and
+ * 0.601925, split 3 for 1). Two payments of one ex-date are such a pair when their ratio is a split of the fund:
+ * - the history of that day shows it (`Non-FV NAV` still on the old scale, `NAV per Share` on the new one), or
+ * - the same whole ratio repeats on another ex-date and the history names one of the two amounts in `Ex-Dividends`.
+ * The payment on the scale of the history (the last split) stays: the smaller one of a forward split. Any other pair of one date
+ * (income and capital gains) stays as it is. `pairs` are the ex-dates (ISO) that lost a row.
+ */
+export function withoutSplitDuplicates(sheet: Sheet, history?: Sheet): { sheet: Sheet; pairs: string[] } {
+  const ex = sheetColumn(sheet, "ex-date"), total = sheetColumn(sheet, "total distribution");
+  const day = sheetColumn(history, "as of"), nav = sheetColumn(history, "nav per share");
+  const raw = sheetColumn(history, "non-fv nav"), paid = sheetColumn(history, "ex-dividends");
+  if (!ex || !total || !day || !nav) return { sheet, pairs: [] };
+  const byDate = new Map<string, number[]>();
+  sheet.rows.forEach((row, index) => {
+    const iso = isoDate(row[ex]);
+    if (iso && (parseDataNumber(row[total]) ?? 0) > 0) byDate.set(iso, [...(byDate.get(iso) ?? []), index]);
+  });
+  const amount = (index: number) => parseDataNumber(sheet.rows[index][total]) as number;
+  const near = (a: number, b: number, tolerance: number) => Math.abs(a / b - 1) <= tolerance;
+  const pairs = [...byDate].filter(([, rows]) => rows.length === 2).map(([iso, rows]) => {
+    const [small, large] = amount(rows[0]) <= amount(rows[1]) ? rows : [rows[1], rows[0]];
+    const ratio = amount(large) / amount(small);
+    // amounts carry six decimals, so a small one gives an inexact ratio
+    const rounding = 0.000001 / amount(small) + 0.000001;
+    return { iso, small, large, ratio, whole: Math.round(ratio) >= 2 && near(ratio, Math.round(ratio), rounding) ? Math.round(ratio) : 0 };
+  });
+  if (!pairs.length) return { sheet, pairs: [] };
+  const historyOf = new Map((history?.rows ?? []).map((row) => [isoDate(row[day]), row]));
+  const drop = new Set<number>(), found: string[] = [];
+  for (const pair of pairs) {
+    const row = historyOf.get(pair.iso);
+    const scale = row && raw ? (parseDataNumber(row[raw]) ?? 0) / (parseDataNumber(row[nav]) || NaN) : NaN;
+    if (pair.ratio > 1.2 && near(scale, pair.ratio, 0.05)) drop.add(pair.large);
+    else if (pair.ratio > 1.2 && near(1 / scale, pair.ratio, 0.05)) drop.add(pair.small);
+    else {
+      const named = row && paid ? parseDataNumber(row[paid]) : null;
+      if (!pair.whole || !pairs.some((other) => other !== pair && other.whole === pair.whole)) continue;
+      if (named === amount(pair.small)) drop.add(pair.large);
+      else if (named === amount(pair.large)) drop.add(pair.small);
+      else continue;
+    }
+    found.push(pair.iso);
+  }
+  return found.length ? { sheet: { ...sheet, rows: sheet.rows.filter((_, index) => !drop.has(index)) }, pairs: found } : { sheet, pairs: [] };
+}
+
+/** ISO day one year earlier (Feb 29 -> Feb 28). */
+function yearBefore(iso: string): string {
+  const [year, month, day] = iso.split("-");
+  return `${Number(year) - 1}-${month}-${month === "02" && day === "29" ? "28" : day}`;
+}
+
+/** The payments of the 12 months up to the NAV date / the NAV, in %; 0 when nothing was paid, null without a NAV or its date. */
+export function computedTrailingYield(sheet: Sheet | undefined, navValue: number | null, navAsOf: string): number | null {
+  const ex = sheetColumn(sheet, "ex-date"), total = sheetColumn(sheet, "total distribution");
+  const end = isoDate(navAsOf);
+  if (!sheet || !ex || !total || !end || !navValue || navValue <= 0) return null;
+  const from = yearBefore(end);
+  let sum = 0;
+  for (const row of sheet.rows) {
+    const iso = isoDate(row[ex]);
+    if (iso && iso > from && iso <= end) sum += parseDataNumber(row[total]) ?? 0;
+  }
+  return Math.round((sum / navValue) * 10_000) / 100;
+}
+
+/**
+ * The dividend yield of a fund. The product table's figure stands, except when it is
+ * - 0.00% although the fund paid something in the last 12 months (SECU, MBBA), or
+ * - a sum that counts one payment twice after a split (`pairs` of withoutSplitDuplicates inside its 12 months; EFG, EFV):
+ * then the updater computes it (computedTrailingYield). A zero of a fund that paid nothing stays 0. `again`: the figure
+ * comes from the published feed (catalog fallback) and was computed there.
+ */
+export function trailingYieldOf(official: number | null, yieldAsOf: string, pairs: string[], own: number | null, again = false): { value: number | null; computed: boolean } {
+  const end = isoDate(yieldAsOf);
+  const doubled = official !== null && end !== null && pairs.some((iso) => iso > yearBefore(end) && iso <= end);
+  if (!again && !doubled && !(official === 0 && own !== null && own > 0)) return { value: official, computed: false };
+  return { value: own, computed: own !== null };
 }
 
 /** A kept (not refreshed) index row gets the standard key, in place, derived from the yield it carries. */
 export function withYieldBasis<T extends Record<string, any>>(row: T): T {
   if (!row.metrics) return row;
+  const computed = row.metrics.dividendYieldBasis === "computed-trailing-12m";
   const metrics: Record<string, any> = {};
   for (const [key, value] of Object.entries(row.metrics)) {
     if (key === "dividendYieldBasis") continue;
     metrics[key] = value;
-    if (key === "dividendYieldText") metrics.dividendYieldBasis = yieldBasisFor(row.metrics.dividendYield);
+    if (key === "dividendYieldText") metrics.dividendYieldBasis = yieldBasisFor(row.metrics.dividendYield, computed);
   }
-  if (!("dividendYieldBasis" in metrics)) metrics.dividendYieldBasis = yieldBasisFor(row.metrics.dividendYield);
+  if (!("dividendYieldBasis" in metrics)) metrics.dividendYieldBasis = yieldBasisFor(row.metrics.dividendYield, computed);
   return { ...row, metrics };
 }
 
 /** Standard metrics: cumulative total returns (tr*), annualized (cagr*), null when unavailable. */
-export function buildMetrics(returns: ReturnMetrics, dividendYield: number | null, secYield: number | null) {
+export function buildMetrics(returns: ReturnMetrics, dividendYield: number | null, secYield: number | null, computedYield = false) {
   return {
     ytd: returns.performance.YTD,
     tr1y: returns.totalReturn["1Y"],
@@ -1433,7 +1519,7 @@ export function buildMetrics(returns: ReturnMetrics, dividendYield: number | nul
     siAnn: returns.siAnn,
     dividendYield,
     dividendYieldText: percentText(dividendYield),
-    dividendYieldBasis: yieldBasisFor(dividendYield),
+    dividendYieldBasis: yieldBasisFor(dividendYield, computedYield),
     secYield,
     secYieldText: percentText(secYield),
     returnsBasis: RETURNS_BASIS,
@@ -1501,7 +1587,10 @@ export function buildStandardFund(facts: FundFacts): { row: IndexRow; meta: Reco
   const { fund, returns } = facts;
   const expense = expenseFields(fund);
   const aumValue = parseDataNumber(fund.netAssets);
-  const dividendYield = parseDataNumber(fund.trailingYield);
+  const payments = facts.distributionSheet ? withoutSplitDuplicates(facts.distributionSheet, facts.historySheet) : { sheet: undefined, pairs: [] };
+  const ownYield = computedTrailingYield(payments.sheet, facts.navValue, facts.navAsOf);
+  const { value: dividendYield, computed: computedYield } = trailingYieldOf(
+    parseDataNumber(fund.trailingYield), fund.yieldAsOf, payments.pairs, ownYield, fund.yieldComputed === true);
   const secYield = parseDataNumber(facts.secYield?.value);
   const cusip = cusipFromIsin(facts.isin);
   const nav = facts.navValue === null ? "—" : `$${facts.navValue.toFixed(2)}`;
@@ -1510,8 +1599,8 @@ export function buildStandardFund(facts: FundFacts): { row: IndexRow; meta: Reco
   const inceptionDate = displayDate(fund.inceptionDate) ?? (fund.inceptionDate && fund.inceptionDate !== "—" ? fund.inceptionDate : null);
   const terText = percentText(expense.value);
   const grossText = percentText(expense.gross);
-  const dist = distributionSummary(facts.frequencyCode, facts.distributionSheet);
-  const metrics = buildMetrics(returns, dividendYield, secYield);
+  const dist = distributionSummary(facts.frequencyCode, payments.sheet);
+  const metrics = buildMetrics(returns, dividendYield, secYield, computedYield);
   const block = returnsBlock(returns);
   const dataFile = `./funds/${fund.ticker}/meta.json`;
 
@@ -1573,7 +1662,9 @@ export function buildStandardFund(facts: FundFacts): { row: IndexRow; meta: Reco
       dividendYield,
       dividendYieldText: metrics.dividendYieldText,
       dividendYieldBasis: metrics.dividendYieldBasis,
-      dividendYieldKind: `12-month trailing yield published in the iShares product table${yieldAsOf}`,
+      dividendYieldKind: computedYield
+        ? `computed by the updater: distributions of the last 12 months / NAV, as of ${navAsOf}`
+        : `12-month trailing yield published in the iShares product table${yieldAsOf}`,
       secYield,
       secYieldText: metrics.secYieldText,
       secYieldKind: facts.secYield
@@ -1635,6 +1726,7 @@ export function catalogFundFromRow(row: IndexRow): Fund {
     netExpenseRatio: number(row.terValue),
     netAssets: number(row.aumValue),
     type: "iShares ETF",
+    ...(row.metrics?.dividendYieldBasis === "computed-trailing-12m" ? { yieldComputed: true } : {}),
   };
 }
 
@@ -1898,6 +1990,7 @@ async function updateFund(
     secYield,
     frequencyCode: distributions.frequencyCode,
     distributionSheet: distributionsName ? worksheets[distributionsName] : undefined,
+    historySheet: history,
     holdings: holdingsPages.manifest,
     history: historyPages.manifest,
     download,
