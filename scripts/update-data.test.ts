@@ -427,6 +427,9 @@ describe("metrics", () => {
     expect(secu.row.metrics).toMatchObject({ dividendYield: 1, dividendYieldText: "1.00%", dividendYieldBasis: "computed-trailing-12m" });
     expect(secu.meta.yields.dividendYieldKind).toBe("computed by the updater: distributions of the last 12 months / NAV, as of Dec 24 2026");
     expect(withYieldBasis(secu.row).metrics).toEqual(secu.row.metrics);
+    // DIVIDEND_YIELD compares the published computed yield, not the table's 0.00%
+    expect(catalogFilterReasons(zero.fund, readConfig({ DIVIDEND_YIELD: "0.5:2" }), secu.row)).toEqual([]);
+    expect(catalogFilterReasons(zero.fund, readConfig({ DIVIDEND_YIELD: "0.5:2" }))).toEqual(["dividend yield range"]);
     // the published row as the catalog fallback is computed again, never relabeled as official
     expect(buildStandardFund({ ...zero, fund: catalogFundFromRow(secu.row) as typeof fund, distributionSheet: pay(["Dec 18, 2026", "0.96"]) }).row.metrics).toMatchObject({ dividendYield: 2, dividendYieldBasis: "computed-trailing-12m" });
     for (const sheet of [pay(["Dec 15, 2026", "0"]), pay(["Dec 15, 2024", "1"]), undefined]) {

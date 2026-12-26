@@ -680,7 +680,7 @@ function inRange(value: number, range: Range) {
 }
 
 /** Return all catalog-only reasons why a fund is not eligible. */
-export function catalogFilterReasons(fund: Fund, config: UpdaterConfig) {
+export function catalogFilterReasons(fund: Fund, config: UpdaterConfig, published?: IndexRow) {
   const reasons: string[] = [];
   if (config.tickers.length && !config.tickers.includes(fund.ticker.toUpperCase())) {
     reasons.push("ticker");
@@ -711,7 +711,10 @@ export function catalogFilterReasons(fund: Fund, config: UpdaterConfig) {
   }
 
   if (config.dividendYieldRange) {
-    const dividendYield = parseDataNumber(fund.trailingYield);
+    // where the published yield is the updater's own (the product table says 0.00%, or counts a payment twice), that one is filtered
+    const dividendYield = published?.metrics?.dividendYieldBasis === "computed-trailing-12m"
+      ? published.metrics.dividendYield
+      : parseDataNumber(fund.trailingYield);
     if (dividendYield === null) reasons.push("dividend yield unavailable");
     else if (!inRange(dividendYield, config.dividendYieldRange)) {
       reasons.push("dividend yield range");
@@ -2326,7 +2329,7 @@ export async function main(
   const tickerOrder = new Map(config.tickers.map((ticker, index) => [ticker, index]));
   // Closed funds leave the queue before any request and before the MAX_FETCHES budget is spent.
   const catalogEligible = withoutClosedFunds(discovered
-    .filter((fund) => catalogFilterReasons(fund, config).length === 0)
+    .filter((fund) => catalogFilterReasons(fund, config, previousByTicker.get(fund.ticker)).length === 0)
     .sort((left, right) => {
       if (config.tickers.length) {
         return (tickerOrder.get(left.ticker) ?? Infinity) - (tickerOrder.get(right.ticker) ?? Infinity);
