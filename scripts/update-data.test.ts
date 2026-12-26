@@ -1,4 +1,5 @@
 /// <reference types="bun" />
+/// <reference lib="esnext" />
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -79,7 +80,7 @@ afterEach(() => {
   if (realSummary !== undefined) process.env.GITHUB_STEP_SUMMARY = realSummary;
 });
 
-const configFile = JSON.parse(readFileSync(new URL("./update-data.config.json", import.meta.url), "utf8"));
+const configFile = JSON.parse(readFileSync(new URL("./update-data.config.json", pathToFileURL(__filename).href), "utf8"));
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const pct = (months: number) => (1.01 ** months - 1) * 100;
 // 10 years of monthly +1% returns ending Dec 28 2024

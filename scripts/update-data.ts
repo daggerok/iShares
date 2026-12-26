@@ -1,10 +1,11 @@
 #!/usr/bin/env bun
 /// <reference types="node" />
 /// <reference types="bun" />
+/// <reference lib="esnext" />
 import { readFile as outputReadFile, readdir as outputReadDir } from 'node:fs/promises';
 import { createHash as outputCreateHash } from 'node:crypto';
 import { join as outputJoin } from 'node:path';
-import { fileURLToPath as outputFileURLToPath } from 'node:url';
+import { fileURLToPath as outputFileURLToPath, pathToFileURL } from 'node:url';
 
 // Console presentation; no changes to provider requests or persisted data.
 /** Presentation only: no requests, writes, filtering, or changes to updater state. */
@@ -96,11 +97,11 @@ function outputConfigEntries(config: Record<string, any>): [string, string][] {
     } else if (['AUM', 'TER', 'DIVIDEND_YIELD', 'SEC_YIELD'].includes(name)) {
       values.set(name, range(value));
     } else {
-      values.set(name, value instanceof Set ? [...value].join(',') || 'all' : Array.isArray(value) ? value.join(',') || 'all' : outputClean(value));
+      values.set(name, value instanceof Set ? Array.from(value).join(',') || 'all' : Array.isArray(value) ? value.join(',') || 'all' : outputClean(value));
     }
   }
   const first = ['MAX_FETCHES', 'REQUEST_SLEEP', 'CONCURRENCY'];
-  return [...values].sort(([a], [b]) => {
+  return Array.from(values).sort(([a], [b]) => {
     const ai = first.indexOf(a), bi = first.indexOf(b);
     return (ai < 0 ? first.length : ai) - (bi < 0 ? first.length : bi) || a.localeCompare(b);
   });
@@ -283,7 +284,7 @@ function outputCreateReporter(root: URL | string, total: number) {
     /** First [ done ] line: the statuses of every fund line this reporter printed. */
     summary(startedAt: number): string {
       const order = ['updated', 'unchanged', 'kept', 'skipped', 'failed'];
-      const statuses = [...order, ...[...tally.keys()].filter(status => !order.includes(status))];
+      const statuses = [...order, ...Array.from(tally.keys()).filter(status => !order.includes(status))];
       return `[ done      ] ${completed} fund${completed === 1 ? '' : 's'}: ${statuses.map(status => `${tally.get(status) ?? 0} ${status}`).join(', ')} in ${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
     },
   };
@@ -339,8 +340,8 @@ export function installSystemCa(mode: string, reexec: () => never = reexecWithSy
   }) as typeof fetch;
 }
 
-let ROOT = new URL("../api/ishares/", import.meta.url);
-let RAW = new URL("../api/ishares/raw/", import.meta.url);
+let ROOT = new URL("../api/ishares/", pathToFileURL(__filename).href);
+let RAW = new URL("../api/ishares/raw/", pathToFileURL(__filename).href);
 let UPDATE_STATE = new URL("update-state.json", ROOT);
 /** Tests point the updater at a temporary feed directory instead of api/ishares. */
 export function setRootForTests(root: URL): void {
@@ -650,13 +651,13 @@ export function readConfig(
     ),
     maxRetries: parseInteger(envValue(env, "MAX_RETRIES"), "MAX_RETRIES", 2, 1),
     tickers: [
-      ...new Set(
+      ...Array.from(new Set(
         envValue(env, "TICKERS")
           .toUpperCase()
           .split(/[\s,;]+/)
           .map((ticker) => ticker.trim())
           .filter(Boolean),
-      ),
+      )),
     ],
     terRange: parseRange(envValue(env, "TER"), "TER"),
     dividendYieldRange: parseRange(
@@ -977,7 +978,7 @@ export function parseCatalog(html: string) {
       /href="(\/us\/products\/(\d+)\/[^"?]+)"[^>]*>([A-Z0-9]{1,10})<\/a>/,
     );
     if (!match || !/\b(ETF|Trust)\b/i.test(row)) continue;
-    const cells = [...row.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((cell) =>
+    const cells = Array.from(row.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)).map((cell) =>
       esc(
         cell[1]
           .replace(/<[^>]+>/g, " ")
@@ -1006,12 +1007,12 @@ export function parseCatalog(html: string) {
 
 export function parseWorkbook(xml: string) {
   const sheets: Record<string, Sheet> = {};
-  for (const match of xml.matchAll(
+  for (const match of Array.from(xml.matchAll(
     /<ss:Worksheet[^>]*ss:Name="([^"]+)"[\s\S]*?>([\s\S]*?)<\/ss:Worksheet>/gi,
-  )) {
-    const rows = [...match[2].matchAll(/<ss:Row[\s\S]*?<\/ss:Row>/gi)]
+  ))) {
+    const rows = Array.from(match[2].matchAll(/<ss:Row[\s\S]*?<\/ss:Row>/gi))
       .map((row) =>
-        [...row[0].matchAll(/<ss:Data[^>]*>([\s\S]*?)<\/ss:Data>/gi)].map((data) =>
+        Array.from(row[0].matchAll(/<ss:Data[^>]*>([\s\S]*?)<\/ss:Data>/gi)).map((data) =>
           esc(data[1].replace(/<[^>]+>/g, "").trim()),
         ),
       )
@@ -1066,10 +1067,10 @@ export function deriveDistributionFrequency(distributions?: Sheet): string {
   for (const label of ["ex-date", "payable date"]) {
     const header = distributions.headers.find((h) => h.trim().toLowerCase() === label);
     if (!header) continue;
-    dates = [...new Set(distributions.rows.map((row) => {
+    dates = Array.from(new Set(distributions.rows.map((row) => {
       const value = String(row[header] || "").trim();
       return calendarMs(value);
-    }).filter(Number.isFinite))].sort((a, b) => b - a).slice(0, 13);
+    }).filter(Number.isFinite))).sort((a, b) => b - a).slice(0, 13);
     if (dates.length >= 3) break;
   }
   if (dates.length < 3) return unknown;
@@ -1120,7 +1121,7 @@ export function deriveReturnMetrics(performance?: Sheet): ReturnMetrics {
     });
   }
 
-  const points = [...monthly.entries()]
+  const points = Array.from(monthly.entries())
     .sort(([left], [right]) => left - right)
     .map(([index, point]) => ({ index, ...point }));
   const latest = points[points.length - 1];
@@ -1348,7 +1349,7 @@ export function frequencyInfo(code: string): { label: string; paymentsPerYear: n
   return { label, paymentsPerYear: perYear[label] ?? null };
 }
 
-export type IndexRow = Record<string, any> & { ticker: string };
+export type IndexRow = Record<string, any> & { ticker: string; asOfDate?: unknown };
 
 export const CATEGORY_HEADER = "iShares product header asset class";
 export const CATEGORY_DERIVED = "derived from the holdings market-value mix";
@@ -1433,7 +1434,7 @@ export function withoutSplitDuplicates(sheet: Sheet, history?: Sheet): { sheet: 
   });
   const amount = (index: number) => parseDataNumber(sheet.rows[index][total]) as number;
   const near = (a: number, b: number, tolerance: number) => Math.abs(a / b - 1) <= tolerance;
-  const pairs = [...byDate].filter(([, rows]) => rows.length === 2).map(([iso, rows]) => {
+  const pairs = Array.from(byDate).filter(([, rows]) => rows.length === 2).map(([iso, rows]) => {
     const [small, large] = amount(rows[0]) <= amount(rows[1]) ? rows : [rows[1], rows[0]];
     const ratio = amount(large) / amount(small);
     // amounts carry six decimals, so a small one gives an inexact ratio
@@ -2210,7 +2211,7 @@ export const CONTROL_NAMES = [
   "VERBOSE", "USE_SYSTEM_CA",
 ] as const;
 export type ControlName = (typeof CONTROL_NAMES)[number];
-export const CONFIG_FILE_URL = new URL("./update-data.config.json", import.meta.url);
+export const CONFIG_FILE_URL = new URL("./update-data.config.json", pathToFileURL(__filename).href);
 const LEGACY_ALIASES: Record<string, string[]> = {
   MAX_FETCHES: ["ISHARES_LIMIT"],
   HISTORY_PAGE_SIZE: ["HISTORICAL_PAGE_SIZE"],
@@ -2513,7 +2514,7 @@ export async function main(
   };
 }
 
-if (import.meta.main) {
+if (require.main === module) {
   main().then((summary) => {
     // Every attempted fund failed: the run produced nothing, so it must not look green.
     if (summary && summary.failed > 0 && summary.updated + summary.unchanged === 0) process.exitCode = 1;
